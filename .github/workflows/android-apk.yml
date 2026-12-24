@@ -12,7 +12,7 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout
+      - name: Checkout Game
         uses: actions/checkout@v4
 
       - name: Setup Node
@@ -26,30 +26,143 @@ jobs:
           distribution: temurin
           java-version: '17'
 
+      - name: Install Image Tools
+        run: |
+          python3 -m pip install --user pillow
+
       - name: Install Capacitor
         run: |
           npm init -y
-          npm install @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6
+          npm install @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6 @capacitor/assets
 
       - name: Prepare Game
         run: |
           mkdir -p www
           cp index.html manifest.json sw.js logo.png icon-192.png icon-512.png www/
 
-      - name: Create Android App
+      - name: Create Android Project
         run: |
           npx cap init "Shinobi Legends" "com.nileshalava37ux.shinobilegends" --web-dir=www
           npx cap add android
+
+      - name: Prepare Original Logos
+        run: |
+          mkdir -p assets
+          python3 - <<'PY'
+          from PIL import Image
+          import os
+
+          icon = Image.open("icon-512.png").convert("RGBA")
+          icon = icon.resize((1024, 1024), Image.Resampling.LANCZOS)
+          icon.save("assets/icon-only.png")
+
+          logo = Image.open("logo.png").convert("RGBA")
+          logo.thumbnail((2300, 1500), Image.Resampling.LANCZOS)
+
+          splash = Image.new("RGBA", (2732, 2732), (16, 8, 35, 255))
+          x = (2732 - logo.width) // 2
+          y = (2732 - logo.height) // 2
+          splash.alpha_composite(logo, (x, y))
+          splash.save("assets/splash.png")
+          PY
+
+      - name: Generate Android Icons and Splash
+        run: |
+          npx capacitor-assets generate --android
+
+      - name: Sync Android
+        run: |
           npx cap sync android
 
-      - name: Build APK
+      - name: Configure Fullscreen and App Name
+        run: |
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+
+          manifest = Path("android/app/src/main/AndroidManifest.xml")
+          ET.register_namespace("android", "http://schemas.android.com/apk/res/android")
+          ns = "{http://schemas.android.com/apk/res/android}"
+
+          tree = ET.parse(manifest)
+          root = tree.getroot()
+
+          app = root.find("application")
+          app.set(ns + "label", "@string/app_name")
+
+          for activity in app.findall("activity"):
+              if activity.get(ns + "name", "").endswith("MainActivity"):
+                  activity.set(ns + "screenOrientation", "landscape")
+
+          tree.write(manifest, encoding="utf-8", xml_declaration=True)
+
+          strings = Path("android/app/src/main/res/values/strings.xml")
+          stree = ET.parse(strings)
+          sroot = stree.getroot()
+
+          name = sroot.find("string[@name='app_name']")
+          if name is None:
+              name = ET.SubElement(sroot, "string", {"name": "app_name"})
+          name.text = "Shinobi Legends"
+
+          stree.write(strings, encoding="utf-8", xml_declaration=True)
+          PY
+
+      - name: Enable Native Immersive Fullscreen
+        run: |
+          mkdir -p android/app/src/main/java/com/nileshalava37ux/shinobilegends
+
+          cat > android/app/src/main/java/com/nileshalava37ux/shinobilegends/MainActivity.java <<'JAVA'
+          package com.nileshalava37ux.shinobilegends;
+
+          import android.os.Bundle;
+          import androidx.core.view.WindowCompat;
+          import androidx.core.view.WindowInsetsCompat;
+          import androidx.core.view.WindowInsetsControllerCompat;
+          import com.getcapacitor.BridgeActivity;
+
+          public class MainActivity extends BridgeActivity {
+
+              private void hideSystemBars() {
+                  WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
+                  WindowInsetsControllerCompat controller =
+                      new WindowInsetsControllerCompat(
+                          getWindow(), getWindow().getDecorView()
+                      );
+                  controller.hide(WindowInsetsCompat.Type.systemBars());
+                  controller.setSystemBarsBehavior(
+                      WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                  );
+              }
+
+              @Override
+              public void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+                  hideSystemBars();
+              }
+
+              @Override
+              public void onWindowFocusChanged(boolean hasFocus) {
+                  super.onWindowFocusChanged(hasFocus);
+                  if (hasFocus) hideSystemBars();
+              }
+          }
+          JAVA
+
+      - name: Build Android APK
         run: |
           cd android
           chmod +x gradlew
           ./gradlew assembleDebug
 
-      - name: Upload APK
+      - name: Rename APK
+        run: |
+          mkdir -p release
+          cp android/app/build/outputs/apk/debug/app-debug.apk release/Shinobi-Legends.apk
+
+      - name: Upload Final APK
         uses: actions/upload-artifact@v4
         with:
           name: Shinobi-Legends-APK
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          path: release/Shinobi-Legends.apk
+          if-no-files-found: error
